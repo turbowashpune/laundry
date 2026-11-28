@@ -542,6 +542,30 @@ input[type="number"] {
   -moz-appearance: textfield;
   appearance: textfield;
 }
+
+/* ===== SEARCHABLE ITEM PICKER ===== */
+.item-picker-btn { width:100%; display:flex; align-items:center; justify-content:space-between; gap:6px; text-align:left;
+  border:1px solid var(--border); border-radius:5px; padding:6px 8px; font-size:12px; font-family:'Poppins',sans-serif;
+  background:white; cursor:pointer; box-sizing:border-box; min-height:32px; color:var(--text); }
+.item-picker-label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.item-picker-label.placeholder { color:var(--text3); }
+.item-picker-caret { color:var(--text3); font-size:11px; flex-shrink:0; }
+.item-picker-overlay { display:none; position:fixed; inset:0; background:rgba(0,0,0,0.55); z-index:400; align-items:flex-start; justify-content:center; padding:6vh 12px 12px; }
+.item-picker-overlay.active { display:flex; }
+.item-picker-panel { background:white; border-radius:16px; width:100%; max-width:460px; max-height:80vh; display:flex; flex-direction:column; overflow:hidden; box-shadow:0 20px 50px rgba(0,0,0,0.35); }
+.item-picker-head { display:flex; align-items:center; justify-content:space-between; padding:12px 14px 6px; }
+.item-picker-title { font-weight:700; font-size:14px; color:var(--orange); }
+.item-picker-close { border:none; background:var(--card2); border-radius:8px; width:30px; height:30px; cursor:pointer; font-size:14px; }
+.item-picker-search { margin:4px 14px 8px; padding:11px 12px; border:1.5px solid var(--orange); border-radius:10px; font-size:14px; font-family:'Poppins',sans-serif; outline:none; }
+.item-picker-list { overflow-y:auto; flex:1; padding:0 8px; min-height:80px; -webkit-overflow-scrolling:touch; }
+.item-picker-row { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:11px 10px; border-bottom:1px solid var(--border); cursor:pointer; font-size:13px; border-radius:8px; }
+.item-picker-row:active, .item-picker-row:hover { background:rgba(255,107,0,0.08); }
+.item-picker-row.selected { background:rgba(255,107,0,0.12); font-weight:700; }
+.item-picker-price { color:var(--orange); font-weight:700; font-size:12px; white-space:nowrap; }
+.item-picker-empty { text-align:center; padding:24px 12px; color:var(--text2); font-size:13px; }
+.item-picker-foot { display:flex; gap:8px; padding:10px 14px; border-top:1px solid var(--border); }
+.item-picker-add { flex:1; border:1.5px dashed var(--orange); background:rgba(255,107,0,0.06); color:var(--orange); border-radius:10px; padding:10px; font-weight:700; font-size:13px; cursor:pointer; }
+.item-picker-clear { border:1.5px solid var(--border); background:white; color:var(--text2); border-radius:10px; padding:10px 14px; font-size:13px; cursor:pointer; }
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html2canvas/1.4.1/html2canvas.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
@@ -1232,10 +1256,21 @@ const DB = {
   del(key) { localStorage.removeItem('twl_'+key); }
 };
 
+// ------------------------------------------------------------
+// TRACKING MODE: a customer opened  ...?track=CODE
+// In this mode the page is strictly READ-ONLY: it never creates default data,
+// never writes to the cloud and never loads the shop's private data.
+// ------------------------------------------------------------
+const TRACKING_PARAMS = new URLSearchParams(window.location.search);
+const TRACKING_MODE = TRACKING_PARAMS.has('track');
+const TRACKING_CODE = (TRACKING_PARAMS.get('track') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 24);
+
 // ============================================================
 // FIREBASE CLOUD SYNC (Background)
 // ============================================================
+let SUPPRESS_CLOUD_SYNC = false; // true while first-run defaults are created (they must never overwrite real cloud data)
 function syncToCloud(key, value) {
+  if (TRACKING_MODE || SUPPRESS_CLOUD_SYNC) return; // customers / first-run defaults must never write shop data
   if (typeof firebase === 'undefined') return;
   setTimeout(async () => {
     try {
@@ -1330,6 +1365,7 @@ const originalDBSet = DB.set;
 DB.set = function(key, val) {
   const result = originalDBSet(key, val);
   syncToCloud(key, val);
+  if (key === 'orders') scheduleTrackingSync();
   return result;
 };
 
@@ -1377,7 +1413,7 @@ async function pullFromCloud() {
 
 // Listen for changes from other devices
 let syncTimeout;
-if (typeof firebase !== 'undefined') {
+if (typeof firebase !== 'undefined' && !TRACKING_MODE) {
   // Wait for app to load before starting listener
   setTimeout(() => {
     firestore.collection('appData').onSnapshot((snapshot) => {
@@ -1427,6 +1463,13 @@ if (typeof firebase !== 'undefined') {
 // INITIAL DATA SETUP
 // ============================================================
 function initApp() {
+  // Customer tracking link: show read-only tracking page and STOP (no defaults, no writes)
+  if (TRACKING_MODE) { startTrackingMode(TRACKING_CODE); return; }
+
+  // First-run defaults are saved locally only. Pushing them to the cloud here would overwrite the
+  // shop's real data (orders, users, counter) on any device that has not synced yet.
+  SUPPRESS_CLOUD_SYNC = true;
+
   // Setup default users if none exist
   if (!DB.get('users')) {
     DB.set('users', [
@@ -1458,14 +1501,6 @@ function initApp() {
   if (!DB.get('customers')) DB.set('customers', []);
   if (!DB.get('expenses')) DB.set('expenses', []);
   if (!DB.get('orderCounter')) DB.set('orderCounter', 0);
-
-  // Check if this is a tracking URL
-  const urlParams = new URLSearchParams(window.location.search);
-  const trackingCode = urlParams.get('track');
-  if (trackingCode) {
-    showTrackingPage(trackingCode);
-    return;
-  }
 
   if (!DB.get('services')) {
     DB.set('services', [
@@ -1561,6 +1596,7 @@ Services: {services}
 {previousBalance}
 *Total Amount: ₹{totalAmount}*
 Advance Paid: ₹{advancePaid}
+*Grand Total Due: ₹{grandTotalDue}*
 
 Expected Delivery: {dueDate}
 
@@ -1574,6 +1610,7 @@ Your order {orderNo} is *ready* for pickup! ✅🎉
 Please collect at your earliest convenience.
 
 Balance Due: ₹{balanceDue}
+*Grand Total Due: ₹{grandTotalDue}*
 
 Thank you for choosing {shopName}!
 📞 {shopPhone}
@@ -1612,6 +1649,8 @@ Your feedback helps us serve you better! 🙏
       DB.set('whatsappTemplates', templates);
     }
   }
+
+  SUPPRESS_CLOUD_SYNC = false; // defaults done - normal syncing from here on
 
   // Logo removed - embedLogo kept for future use
   embedLogo();
@@ -1679,9 +1718,6 @@ function showMainApp() {
   updateHeaderInfo();
   updateHeaderLogo();
   
-  // Migrate WhatsApp templates to new format (if needed)
-  migrateWhatsAppTemplates();
-  
   // CRITICAL: Pull from cloud FIRST before rendering any data
   if (typeof firebase !== 'undefined') {
     console.log('🔄 Syncing from cloud on login...');
@@ -1690,6 +1726,8 @@ function showMainApp() {
     // Pull cloud data first, then render UI
     pullFromCloud().then(() => {
       console.log('✅ Cloud sync complete, rendering UI...');
+      migrateWhatsAppTemplates();
+      scheduleTrackingSync();
       refreshDashboard();
       renderOrders();
       renderCustomers();
@@ -1709,6 +1747,8 @@ function showMainApp() {
     }).catch(err => {
       console.error('Cloud sync failed:', err);
       showToast('⚠️ Cloud sync failed, using local data', 'warning');
+      migrateWhatsAppTemplates();
+      scheduleTrackingSync();
       // Render with local data as fallback
       refreshDashboard();
       renderOrders();
@@ -1728,6 +1768,8 @@ function showMainApp() {
     });
   } else {
     // No Firebase, use local data only
+    migrateWhatsAppTemplates();
+    scheduleTrackingSync();
     refreshDashboard();
     renderOrders();
     renderCustomers();
@@ -1744,243 +1786,312 @@ function showMainApp() {
     checkOverduePopup();
     updateLastBackup();
   }
-  
-  // Check if this is a tracking URL
-  checkTrackingURL();
+
 }
 
 // ============================================================
 // WHATSAPP TEMPLATE MIGRATION
 // ============================================================
 function migrateWhatsAppTemplates() {
-  const templates = DB.get('whatsappTemplates') || {};
-  const shop = DB.get('shopSettings') || {};
-  
-  // Check if templates need migration (look for old format markers)
-  const needsMigration = 
-    (templates.orderReceived && templates.orderReceived.includes('Balance Due: ₹{balanceDue}')) ||
-    (templates.orderReady && !templates.orderReady.includes('*ready*'));
-  
-  if (needsMigration) {
-    console.log('🔄 Migrating WhatsApp templates to new format...');
-    
-    // Update to new templates
-    const newTemplates = {
-      orderReceived: `Dear {customerName},
+  // IMPORTANT: this must never overwrite text the owner has edited.
+  // (The old version reset templates on every login, which is why saved edits "did not stick".)
+  // It only adds the {grandTotalDue} line ONCE to templates that don't have it yet.
+  const templates = DB.get('whatsappTemplates');
+  if (!templates) return;
+  const flags = DB.get('templateFlags') || {};
+  if (flags.grandTotalDue) return;
 
-Your order has been received! 🧺
+  const GRAND_LINE = '*Grand Total Due: ₹{grandTotalDue}*';
+  let changed = false;
 
-Order No: {orderNo}
-Services: {services}
-{previousBalance}
-*Total Amount: ₹{totalAmount}*
-Advance Paid: ₹{advancePaid}
-
-Expected Delivery: {dueDate}
-
-Thank you for choosing {shopName}!
-📞 {shopPhone}
-🕐 {shopHours}`,
-      orderReady: `Dear {customerName},
-
-Your order {orderNo} is *ready* for pickup! ✅🎉
-
-Please collect at your earliest convenience.
-
-Balance Due: ₹{balanceDue}
-
-Thank you for choosing {shopName}!
-📞 {shopPhone}
-🕐 {shopHours}`,
-      feedbackRequest: templates.feedbackRequest || `Hi {customerName}! 👋
-
-Thank you for choosing {shopName}! 
-
-We hope you loved our service. 😊
-
-We'd love to hear your feedback! Please rate us:
-⭐⭐⭐⭐⭐
-
-Leave a Google review: https://g.page/r/YOUR_GOOGLE_REVIEW_LINK/review
-
-Your feedback helps us serve you better! 🙏`
-    };
-    
-    DB.set('whatsappTemplates', newTemplates);
-    console.log('✅ WhatsApp templates updated successfully!');
-    showToast('WhatsApp templates updated! 📱', 'success');
-  }
-}
-
-// ============================================================
-// CUSTOMER TRACKING PAGE
-// ============================================================
-function checkTrackingURL() {
-  // Check for query parameter tracking (?track=CODE)
-  const urlParams = new URLSearchParams(window.location.search);
-  const trackingCode = urlParams.get('track');
-  
-  if (trackingCode) {
-    // Find order by tracking code
-    const orders = DB.get('orders') || [];
-    const order = orders.find(o => o.trackingCode === trackingCode);
-    
-    if (order) {
-      // Check if tracking is still valid (60 days)
-      const expiryDate = new Date(order.trackingExpiry);
-      const now = new Date();
-      
-      if (now <= expiryDate) {
-        showTrackingPage(order.orderNo);
-        return;
-      } else {
-        // Tracking link expired
-        showTrackingExpired();
-        return;
-      }
+  ['orderReceived', 'orderReady'].forEach(key => {
+    const t = templates[key];
+    if (!t || t.includes('{grandTotalDue}')) return;
+    const lines = t.split('\n');
+    let idx = -1;
+    lines.forEach((l, i) => { if (/\{(advancePaid|balanceDue)\}/.test(l)) idx = i; });
+    if (idx === -1) {
+      const thanks = lines.findIndex(l => /thank you/i.test(l));
+      if (thanks >= 0) { lines.splice(thanks, 0, GRAND_LINE, ''); }
+      else { lines.push('', GRAND_LINE); }
+    } else {
+      lines.splice(idx + 1, 0, GRAND_LINE);
     }
-  }
-  
-  // Check for path-based tracking (/track/ORDER-NUMBER)
-  const path = window.location.pathname;
-  const match = path.match(/\/track\/([A-Z]+-\d+)/i);
-  if (match) {
-    const orderNo = match[1].toUpperCase();
-    showTrackingPage(orderNo);
-  }
+    templates[key] = lines.join('\n');
+    changed = true;
+  });
+
+  if (changed) DB.set('whatsappTemplates', templates);
+  flags.grandTotalDue = true;
+  DB.set('templateFlags', flags);
 }
 
-function showTrackingExpired() {
-  document.getElementById('mainApp').style.display = 'none';
-  document.getElementById('loginPage').style.display = 'none';
-  document.getElementById('trackingPage').style.display = 'block';
-  
+// ============================================================
+// CUSTOMER TRACKING PAGE  (read-only, opened via ?track=CODE)
+// Reads ONE public document:  tracking/{CODE}  (no phone / address / staff data)
+// ============================================================
+function trackingMessage(icon, title, text, extraHtml) {
   const content = document.getElementById('trackingContent');
   content.innerHTML = `
-    <div class="empty-state">
-      <div class="empty-icon">⏰</div>
-      <h3>Tracking Link Expired</h3>
-      <p>This tracking link has expired (valid for 60 days)</p>
-      <p style="margin-top:12px;font-size:13px;color:var(--text3);">Please contact the shop for order status.</p>
+    <div class="empty-state" style="padding:40px 10px;text-align:center;">
+      <div class="empty-icon" style="font-size:56px;">${icon}</div>
+      <h3 style="margin:12px 0 6px;">${title}</h3>
+      <p style="color:var(--text2);font-size:14px;line-height:1.5;">${text}</p>
+      ${extraHtml || ''}
     </div>`;
 }
 
-function showTrackingPage(orderNo) {
-  document.getElementById('mainApp').style.display = 'none';
+function startTrackingMode(code) {
   document.getElementById('loginPage').style.display = 'none';
+  document.getElementById('mainApp').style.display = 'none';
   document.getElementById('trackingPage').style.display = 'block';
-  
-  const orders = DB.get('orders') || [];
-  const order = orders.find(o => o.orderNo === orderNo);
-  
-  const content = document.getElementById('trackingContent');
-  
-  if (!order) {
-    content.innerHTML = `
-      <div class="empty-state">
-        <div class="empty-icon">🔍</div>
-        <h3>Order Not Found</h3>
-        <p>We couldn't find order <strong>${orderNo}</strong></p>
-        <p style="margin-top:12px;font-size:13px;color:var(--text3);">Please check the order number and try again.</p>
-      </div>`;
+
+  const retryBtn = '<button onclick="location.reload()" style="margin-top:16px;padding:12px 24px;border:none;border-radius:10px;background:var(--orange);color:white;font-weight:700;font-size:14px;cursor:pointer;">🔄 Try again</button>';
+
+  if (!code) {
+    trackingMessage('🔍', 'Invalid tracking link', 'This link looks incomplete. Please use the link sent to you on WhatsApp, or contact the shop.');
     return;
   }
-  
-  const balance = Math.max(0, (order.totalAmount||0) - (order.paidAmount||0));
-  const shop = DB.get('shopSettings') || {};
-  
-  // Status timeline
-  const statuses = ['received','inprogress','ready','paid_delivered','unpaid_delivered','cancelled'];
-  const statusLabels = {
-    received:'Received',
-    inprogress:'In-Progress',
-    ready:'Ready',
-    paid_delivered:'Paid & Delivered',
-    unpaid_delivered:'Un-Paid & Delivered',
-    cancelled:'Cancelled'
-  };
-  const statusIcons = {
-    received:'📦',
-    inprogress:'⏳',
-    ready:'✅',
-    paid_delivered:'💰',
-    unpaid_delivered:'📦',
-    cancelled:'❌'
-  };
-  
-  const currentIndex = statuses.indexOf(order.status);
-  
+  if (typeof firebase === 'undefined' || typeof firestore === 'undefined') {
+    trackingMessage('📡', 'Cannot connect', 'Please check your internet connection and try again.', retryBtn);
+    return;
+  }
+
+  document.getElementById('trackingContent').innerHTML = '<div class="loading"><div class="spinner"></div></div>';
+
+  // If nothing arrives for a while, tell the customer instead of spinning forever
+  let answered = false;
+  const slow = setTimeout(() => {
+    if (!answered) trackingMessage('⏳', 'Taking longer than usual', 'Please check your internet connection.', retryBtn);
+  }, 12000);
+
+  try {
+    firestore.collection('tracking').doc(code).onSnapshot(snap => {
+      if (!snap.exists) {
+        // Offline cache can briefly say "missing" before the server answers - keep waiting
+        if (snap.metadata && snap.metadata.fromCache) return;
+        answered = true; clearTimeout(slow);
+        trackingMessage('🔍', 'Order not found',
+          'We could not find an order for this link. If your order was just placed, it may take a few seconds to appear - this page updates automatically.<div style="margin-top:12px;font-size:12px;color:var(--text3);">Tracking code: <strong>' + escapeHtmlAttr(code) + '</strong></div>');
+        return;
+      }
+      answered = true; clearTimeout(slow);
+      renderTrackingOrder(snap.data());
+    }, err => {
+      answered = true; clearTimeout(slow);
+      console.error('Tracking error:', err);
+      trackingMessage('📡', 'Cannot load your order', 'Please check your internet connection and try again, or contact the shop.', retryBtn);
+    });
+  } catch (e) {
+    clearTimeout(slow);
+    console.error('Tracking error:', e);
+    trackingMessage('📡', 'Cannot load your order', 'Please try again in a moment.', retryBtn);
+  }
+}
+
+function renderTrackingOrder(d) {
+  const e = escapeHtmlAttr;
+  const shop = d.shop || {};
+  const total = parseFloat(d.totalAmount) || 0;
+  const paid = parseFloat(d.paidAmount) || 0;
+  const balance = Math.max(0, total - paid);
+  const history = Array.isArray(d.statusHistory) ? d.statusHistory : [];
+
+  if (d.expiry && Date.now() > new Date(d.expiry).getTime()) {
+    trackingMessage('⏰', 'Tracking link expired', 'This link was valid for 60 days. Please contact the shop for your order status.',
+      '<div style="margin-top:10px;font-size:12px;color:var(--text3);">Order: <strong>' + e(d.orderNo) + '</strong></div>');
+    return;
+  }
+
+  const content = document.getElementById('trackingContent');
+  const isCancelled = d.status === 'cancelled';
+  const isDelivered = d.status === 'paid_delivered' || d.status === 'unpaid_delivered';
+
+  // Steps shown to the customer (delivered = paid or unpaid delivery)
+  const steps = [
+    { key: 'received',   label: 'Order Received', icon: '📦', match: ['received'] },
+    { key: 'inprogress', label: 'In Progress',    icon: '⏳', match: ['inprogress'] },
+    { key: 'ready',      label: 'Ready for Pickup', icon: '✅', match: ['ready'] },
+    { key: 'delivered',  label: 'Delivered',      icon: '🎉', match: ['paid_delivered', 'unpaid_delivered'] }
+  ];
+  let currentIdx = steps.findIndex(st => st.match.includes(d.status));
+  if (isCancelled) currentIdx = -1;
+  const whenOf = st => { const h = history.find(x => st.match.includes(x.status)); return h ? formatDateTime(h.changedAt) : ''; };
+
+  const headline = isCancelled ? '❌ Order Cancelled'
+    : isDelivered ? '🎉 Delivered'
+    : d.status === 'ready' ? '✅ Ready for pickup!'
+    : d.status === 'inprogress' ? '⏳ Being processed'
+    : '📦 Order received';
+  const headBg = isCancelled ? 'linear-gradient(135deg,#F44336,#C62828)' : isDelivered || d.status === 'ready' ? 'linear-gradient(135deg,#00C853,#00A846)' : 'linear-gradient(135deg,var(--orange),var(--yellow))';
+
+  const updated = d.updatedAt && typeof d.updatedAt.toDate === 'function' ? d.updatedAt.toDate() : null;
+  const services = Array.isArray(d.services) ? d.services.filter(Boolean) : [];
+
   content.innerHTML = `
-    <!-- Order Header -->
-    <div style="background:linear-gradient(135deg,var(--orange),var(--yellow));border-radius:16px;padding:20px;color:white;margin-bottom:20px;box-shadow:0 8px 25px rgba(255,107,0,0.3);">
+    <div style="background:${headBg};border-radius:16px;padding:20px;color:white;margin-bottom:20px;box-shadow:0 8px 25px rgba(0,0,0,0.15);">
       <div style="font-size:13px;opacity:0.85;margin-bottom:4px;">Order Number</div>
-      <div style="font-family:'Nunito',sans-serif;font-weight:900;font-size:28px;">${order.orderNo}</div>
-      <div style="font-size:14px;margin-top:8px;">👤 ${order.customerName}</div>
-      <div style="font-size:13px;opacity:0.85;margin-top:4px;">📅 Due: ${formatDate(order.dueDate)}</div>
+      <div style="font-family:'Nunito',sans-serif;font-weight:900;font-size:28px;">${e(d.orderNo)}</div>
+      ${d.firstName ? `<div style="font-size:14px;margin-top:8px;">👤 ${e(d.firstName)}</div>` : ''}
+      <div style="font-size:16px;font-weight:800;margin-top:10px;">${headline}</div>
+      ${!isDelivered && !isCancelled && d.dueDate ? `<div style="font-size:13px;opacity:0.9;margin-top:4px;">📅 Expected by ${formatDate(d.dueDate)}</div>` : ''}
     </div>
-    
-    <!-- Status Timeline -->
-    <div style="background:white;border-radius:16px;padding:20px;margin-bottom:20px;box-shadow:0 4px 15px rgba(0,0,0,0.08);">
+
+    ${services.length ? `<div style="background:white;border-radius:16px;padding:16px 20px;margin-bottom:20px;box-shadow:0 4px 15px rgba(0,0,0,0.08);">
+      <div style="font-weight:700;font-size:12px;color:var(--text2);margin-bottom:8px;text-transform:uppercase;letter-spacing:0.5px;">Services</div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;">${services.map(x => `<span style="background:var(--card2);border:1px solid var(--border);border-radius:8px;padding:4px 10px;font-size:12px;">${e(x)}</span>`).join('')}</div>
+    </div>` : ''}
+
+    ${isCancelled ? '' : `<div style="background:white;border-radius:16px;padding:20px;margin-bottom:20px;box-shadow:0 4px 15px rgba(0,0,0,0.08);">
       <div style="font-weight:700;font-size:14px;color:var(--text2);margin-bottom:16px;text-transform:uppercase;letter-spacing:0.5px;">Order Status</div>
-      ${statuses.map((s,i) => {
-        const isDone = i <= currentIndex;
-        const isCurrent = i === currentIndex;
-        const statusEntry = (order.statusHistory||[]).find(h => h.status === s);
-        return `<div style="display:flex;gap:12px;margin-bottom:${i<statuses.length-1?'16px':'0'};">
+      ${steps.map((st, i) => {
+        const done = i <= currentIdx, cur = i === currentIdx, when = whenOf(st);
+        return `<div style="display:flex;gap:12px;margin-bottom:${i < steps.length - 1 ? '16px' : '0'};">
           <div style="flex-shrink:0;display:flex;flex-direction:column;align-items:center;">
-            <div style="width:40px;height:40px;border-radius:50%;background:${isDone?'linear-gradient(135deg,var(--orange),var(--yellow))':' var(--border)'};display:flex;align-items:center;justify-content:center;font-size:18px;${isCurrent?'box-shadow:0 4px 15px rgba(255,107,0,0.4);transform:scale(1.1);':''}">
-              ${isDone?statusIcons[s]:'⏳'}
-            </div>
-            ${i<statuses.length-1?`<div style="width:2px;height:24px;background:${isDone?'var(--orange)':'var(--border)'};margin:4px 0;"></div>`:''}
+            <div style="width:40px;height:40px;border-radius:50%;background:${done ? 'linear-gradient(135deg,var(--orange),var(--yellow))' : 'var(--border)'};display:flex;align-items:center;justify-content:center;font-size:18px;${cur ? 'box-shadow:0 4px 15px rgba(255,107,0,0.4);transform:scale(1.1);' : ''}">${done ? st.icon : '·'}</div>
+            ${i < steps.length - 1 ? `<div style="width:2px;height:24px;background:${i < currentIdx ? 'var(--orange)' : 'var(--border)'};margin:4px 0;"></div>` : ''}
           </div>
           <div style="flex:1;padding-top:4px;">
-            <div style="font-weight:700;font-size:14px;color:${isDone?'var(--text)':'var(--text3)'};">${statusLabels[s]}</div>
-            ${statusEntry?`<div style="font-size:11px;color:var(--text3);margin-top:2px;">${formatDateTime(statusEntry.changedAt)}</div>`:`<div style="font-size:11px;color:var(--text3);margin-top:2px;">Pending</div>`}
+            <div style="font-weight:700;font-size:14px;color:${done ? 'var(--text)' : 'var(--text3)'};">${st.label}</div>
+            <div style="font-size:11px;color:var(--text3);margin-top:2px;">${when || (done ? '' : 'Pending')}</div>
           </div>
         </div>`;
       }).join('')}
-    </div>
-    
-    <!-- Payment Info -->
+    </div>`}
+
     <div style="background:var(--dark);border-radius:16px;padding:18px;margin-bottom:20px;color:white;">
       <div style="font-weight:700;font-size:12px;opacity:0.6;margin-bottom:12px;text-transform:uppercase;letter-spacing:0.5px;">Payment Details</div>
-      <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.1);">
-        <span style="font-size:14px;opacity:0.8;">Total Amount</span>
-        <strong style="font-family:'Nunito',sans-serif;font-size:16px;">₹${(order.totalAmount||0).toFixed(0)}</strong>
-      </div>
-      <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.1);">
-        <span style="font-size:14px;opacity:0.8;">Paid</span>
-        <strong style="font-family:'Nunito',sans-serif;font-size:16px;color:#69f0ae;">₹${(order.paidAmount||0).toFixed(0)}</strong>
-      </div>
-      <div style="display:flex;justify-content:space-between;padding:6px 0;">
-        <span style="font-size:14px;opacity:0.8;">Balance Due</span>
-        <strong style="font-family:'Nunito',sans-serif;font-size:18px;color:${balance>0?'#ff8a80':'#69f0ae'};">₹${balance.toFixed(0)}</strong>
-      </div>
+      <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.1);"><span style="font-size:14px;opacity:0.8;">Total Amount</span><strong style="font-size:16px;">₹${total.toFixed(0)}</strong></div>
+      <div style="display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,0.1);"><span style="font-size:14px;opacity:0.8;">Paid</span><strong style="font-size:16px;color:#69f0ae;">₹${paid.toFixed(0)}</strong></div>
+      <div style="display:flex;justify-content:space-between;padding:6px 0;"><span style="font-size:14px;opacity:0.8;">Balance Due</span><strong style="font-size:18px;color:${balance > 0 ? '#ff8a80' : '#69f0ae'};">₹${balance.toFixed(0)}</strong></div>
     </div>
-    
-    <!-- Shop Info -->
+
     <div style="background:rgba(255,107,0,0.08);border-radius:16px;padding:18px;margin-bottom:20px;border:1.5px dashed var(--orange);">
-      <div style="font-weight:700;font-size:14px;color:var(--orange);margin-bottom:12px;">📍 ${shop.name||'TurboWash Laundry'}</div>
-      <div style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:8px;">${shop.address||''}</div>
-      <div style="font-size:13px;color:var(--text2);">📞 ${shop.phone||''}</div>
-      <div style="font-size:12px;color:var(--text3);margin-top:4px;">🕐 ${shop.hours||''}</div>
+      <div style="font-weight:700;font-size:14px;color:var(--orange);margin-bottom:10px;">📍 ${e(shop.name || 'TurboWash Laundry')}</div>
+      ${shop.address ? `<div style="font-size:13px;color:var(--text2);line-height:1.6;margin-bottom:8px;">${e(shop.address)}</div>` : ''}
+      ${shop.phone ? `<div style="font-size:13px;color:var(--text2);">📞 ${e(shop.phone)}</div>` : ''}
+      ${shop.hours ? `<div style="font-size:12px;color:var(--text3);margin-top:4px;">🕐 ${e(shop.hours)}</div>` : ''}
     </div>
-    
-    <!-- Action Buttons -->
+
     <div style="display:flex;gap:10px;">
-      <a href="tel:${shop.phone||''}" style="flex:1;padding:14px;background:linear-gradient(135deg,var(--info),#1976D2);color:white;text-decoration:none;border-radius:12px;text-align:center;font-weight:700;font-size:14px;box-shadow:0 4px 15px rgba(33,150,243,0.3);">
-        📞 Call Shop
-      </a>
-      <a href="https://maps.google.com/?q=${encodeURIComponent((shop.name||'TurboWash')+' '+(shop.address||'Pune'))}" target="_blank" style="flex:1;padding:14px;background:linear-gradient(135deg,var(--success),#00A846);color:white;text-decoration:none;border-radius:12px;text-align:center;font-weight:700;font-size:14px;box-shadow:0 4px 15px rgba(0,200,83,0.3);">
-        📍 Get Directions
-      </a>
+      ${shop.phone ? `<a href="tel:${e(String(shop.phone).replace(/[^0-9+]/g, ''))}" style="flex:1;padding:14px;background:linear-gradient(135deg,var(--info),#1976D2);color:white;text-decoration:none;border-radius:12px;text-align:center;font-weight:700;font-size:14px;">📞 Call Shop</a>` : ''}
+      <a href="https://maps.google.com/?q=${encodeURIComponent((shop.name || 'TurboWash') + ' ' + (shop.address || 'Pune'))}" target="_blank" rel="noopener" style="flex:1;padding:14px;background:linear-gradient(135deg,var(--success),#00A846);color:white;text-decoration:none;border-radius:12px;text-align:center;font-weight:700;font-size:14px;">📍 Directions</a>
     </div>
-    
+
     <div style="text-align:center;margin-top:24px;padding-top:20px;border-top:1px solid var(--border);">
       <div style="font-size:11px;color:var(--text3);">Powered by TurboWash Laundry</div>
-      <div style="font-size:10px;color:var(--text3);margin-top:4px;">Track your order anytime, anywhere</div>
-    </div>
-  `;
+      ${updated ? `<div style="font-size:10px;color:var(--text3);margin-top:4px;">Last updated ${formatDateTime(updated)} · this page refreshes automatically</div>` : ''}
+      ${d.expiry ? `<div style="font-size:10px;color:var(--text3);margin-top:2px;">Link valid until ${formatDate(d.expiry)}</div>` : ''}
+    </div>`;
+}
+
+// ============================================================
+// TRACKING - SHOP SIDE: publish a minimal public copy of each order
+// ============================================================
+function generateTrackingCode() {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'; // no 0/O/1/I
+  const len = 10;
+  let code = '';
+  const cryptoObj = window.crypto || window.msCrypto;
+  if (cryptoObj && cryptoObj.getRandomValues) {
+    const buf = new Uint32Array(len);
+    cryptoObj.getRandomValues(buf);
+    for (let i = 0; i < len; i++) code += chars.charAt(buf[i] % chars.length);
+  } else {
+    for (let i = 0; i < len; i++) code += chars.charAt(Math.floor(Math.random() * chars.length));
+  }
+  return code;
+}
+
+// Make sure the order has a tracking code (older orders may not) and return it
+function ensureTrackingCode(order) {
+  if (order.trackingCode) return order.trackingCode;
+  const orders = DB.get('orders') || [];
+  const stored = orders.find(o => o.id === order.id);
+  if (stored && stored.trackingCode) { order.trackingCode = stored.trackingCode; order.trackingExpiry = stored.trackingExpiry; return stored.trackingCode; }
+  const code = generateTrackingCode();
+  const expiry = new Date(Date.now() + 60 * 24 * 60 * 60 * 1000).toISOString();
+  order.trackingCode = code; order.trackingExpiry = expiry;
+  if (stored) { stored.trackingCode = code; stored.trackingExpiry = expiry; DB.set('orders', orders); }
+  return code;
+}
+
+// Link to THIS app (works for any hosting path, e.g. /testfire/ or the custom domain)
+function getTrackingUrl(order) {
+  const code = ensureTrackingCode(order);
+  const base = window.location.origin + window.location.pathname.replace(/index\.html$/i, '');
+  return base + '?track=' + code;
+}
+
+// What a customer may see - deliberately NO phone, address, notes or staff names
+function buildTrackingDoc(order) {
+  const shop = DB.get('shopSettings') || {};
+  return {
+    orderNo: order.orderNo || '',
+    firstName: String(order.customerName || '').trim().split(/\s+/)[0] || '',
+    status: order.status || 'received',
+    statusHistory: (order.statusHistory || []).map(h => ({ status: h.status, changedAt: h.changedAt })),
+    dueDate: order.dueDate || null,
+    totalAmount: order.totalAmount || 0,
+    paidAmount: order.paidAmount || 0,
+    services: (order.services || []).map(sv => sv.serviceName).filter(Boolean),
+    expiry: order.trackingExpiry || null,
+    shop: { name: shop.name || 'TurboWash Laundry', address: shop.address || '', phone: shop.phone || '', hours: shop.hours || '' }
+  };
+}
+
+let _trkTimer = null, _trkRunning = false, _trkDirty = false;
+function scheduleTrackingSync() {
+  if (TRACKING_MODE || typeof firebase === 'undefined' || typeof firestore === 'undefined') return;
+  _trkDirty = true;
+  clearTimeout(_trkTimer);
+  _trkTimer = setTimeout(syncTrackingDocs, 1500);
+}
+
+async function syncTrackingDocs() {
+  if (_trkRunning) return;              // a run is in progress; it will loop again if dirty
+  _trkRunning = true;
+  try {
+    while (_trkDirty) {
+      _trkDirty = false;
+      const orders = DB.get('orders') || [];
+      let hashes = {};
+      try { hashes = JSON.parse(localStorage.getItem('trk_hashes') || '{}'); } catch (e) { hashes = {}; }
+      const now = Date.now();
+      const liveCodes = new Set();
+      const ops = [];                     // {type:'set'|'delete', code, doc, hash}
+
+      orders.forEach(o => {
+        if (!o.trackingCode) return;
+        liveCodes.add(o.trackingCode);
+        if (o.trackingExpiry && new Date(o.trackingExpiry).getTime() < now) return; // expired: leave as is
+        const doc = buildTrackingDoc(o);
+        const h = JSON.stringify(doc);
+        if (hashes[o.trackingCode] !== h) ops.push({ type: 'set', code: o.trackingCode, doc, hash: h });
+      });
+      // order was deleted -> remove its public copy too
+      Object.keys(hashes).forEach(code => { if (!liveCodes.has(code)) ops.push({ type: 'delete', code }); });
+
+      for (let i = 0; i < ops.length; i += 400) {
+        const chunk = ops.slice(i, i + 400);
+        const batch = firestore.batch();
+        chunk.forEach(op => {
+          const ref = firestore.collection('tracking').doc(op.code);
+          if (op.type === 'set') batch.set(ref, Object.assign({}, op.doc, { updatedAt: firebase.firestore.FieldValue.serverTimestamp() }));
+          else batch.delete(ref);
+        });
+        await batch.commit();
+        chunk.forEach(op => { if (op.type === 'set') hashes[op.code] = op.hash; else delete hashes[op.code]; });
+        localStorage.setItem('trk_hashes', JSON.stringify(hashes));
+      }
+    }
+  } catch (e) {
+    console.error('Tracking sync failed:', e);
+    _trkDirty = false;
+    setTimeout(scheduleTrackingSync, 60000); // retry in a minute
+  } finally {
+    _trkRunning = false;
+  }
 }
 
 function applyRoleUI() {
@@ -3852,12 +3963,10 @@ function renderServiceItems(serviceId, serviceName, pricingType, existingItems) 
           ${items.map((item,i) => `
             <tr style="border-bottom:1px solid rgba(0,0,0,0.05);">
             <td style="padding:5px 4px;">
-              <select onchange="handleItemSelect('${serviceId}',${i},this.value,'${serviceName}')"
-                style="width:100%;border:1px solid var(--border);border-radius:5px;padding:5px 6px;font-size:12px;font-family:'Poppins',sans-serif;outline:none;box-sizing:border-box;background:white;">
-                <option value="">Select item...</option>
-                ${savedItems.map(si=>`<option value="${si.name}" ${item.name===si.name?'selected':''}>${si.name}</option>`).join('')}
-                <option value="__custom__" ${item.isCustom?'selected':''}>✏️ Add New Item...</option>
-              </select>
+              <button type="button" class="item-picker-btn" onclick="openItemPicker('${serviceId}',${i},'${serviceName}')">
+                <span class="item-picker-label ${(item.isCustom || !item.name) ? 'placeholder' : ''}">${item.isCustom ? '✏️ Add New Item...' : (item.name ? escapeHtmlAttr(item.name) : 'Select item...')}</span>
+                <span class="item-picker-caret">▾</span>
+              </button>
               ${item.isCustom ? `
                 <div style="margin-top:6px;padding:8px;background:rgba(255,107,0,0.08);border-radius:6px;border:1px solid var(--orange);">
                   <input type="text" value="${item.name||''}"
@@ -4060,6 +4169,112 @@ function handleItemSelect(serviceId, rowIndex, value, serviceName) {
   }
   reRenderService(serviceId, serviceName, svc ? svc.pricingType : 'per_item');
   updatePaymentSummary();
+}
+
+// ============================================================
+// SEARCHABLE ITEM PICKER (replaces the plain <select> for items)
+// ============================================================
+let itemPickerState = null;
+
+function escapeHtmlAttr(str) {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+function openItemPicker(serviceId, rowIndex, serviceName) {
+  const services = DB.get('services') || [];
+  const svc = services.find(s => s.id === serviceId);
+  const items = svc ? (svc.items || []) : [];
+  const current = (serviceItemsData[serviceId] || [])[rowIndex] || {};
+  itemPickerState = { serviceId, rowIndex, serviceName, items, currentName: current.isCustom ? '' : (current.name || ''), filtered: [] };
+
+  let ov = document.getElementById('itemPickerOverlay');
+  if (!ov) {
+    ov = document.createElement('div');
+    ov.id = 'itemPickerOverlay';
+    ov.className = 'item-picker-overlay';
+    ov.addEventListener('click', e => { if (e.target === ov) closeItemPicker(); });
+    document.body.appendChild(ov);
+  }
+  ov.innerHTML = `
+    <div class="item-picker-panel">
+      <div class="item-picker-head">
+        <div class="item-picker-title">${escapeHtmlAttr(serviceName)} — select item</div>
+        <button type="button" class="item-picker-close" onclick="closeItemPicker()">✕</button>
+      </div>
+      <input type="search" id="itemPickerSearch" class="item-picker-search" placeholder="🔍 Search item (e.g. blazer)..."
+        autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="search"
+        oninput="renderItemPickerList(this.value)"
+        onkeydown="if(event.key==='Enter'){event.preventDefault();pickItemByIndex(0);} else if(event.key==='Escape'){closeItemPicker();}">
+      <div id="itemPickerList" class="item-picker-list"></div>
+      <div class="item-picker-foot">
+        <button type="button" class="item-picker-add" onclick="pickCustomItem()">✏️ Add New Item...</button>
+        <button type="button" class="item-picker-clear" onclick="pickClearItem()">Clear</button>
+      </div>
+    </div>`;
+  ov.classList.add('active');
+  renderItemPickerList('');
+  setTimeout(() => { const i = document.getElementById('itemPickerSearch'); if (i) i.focus(); }, 60);
+}
+
+function renderItemPickerList(query) {
+  if (!itemPickerState) return;
+  const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+  const all = itemPickerState.items;
+  // every typed word must appear somewhere in the item name
+  itemPickerState.filtered = all.filter(it => {
+    const n = String(it.name || '').toLowerCase();
+    return tokens.every(t => n.includes(t));
+  });
+  const list = document.getElementById('itemPickerList');
+  if (!list) return;
+  if (all.length === 0) {
+    list.innerHTML = '<div class="item-picker-empty">No saved items for this service.<br>Use “Add New Item...” below.</div>';
+    return;
+  }
+  if (itemPickerState.filtered.length === 0) {
+    list.innerHTML = '<div class="item-picker-empty">No item matches “' + escapeHtmlAttr(query) + '”.<br>Use “Add New Item...” below to add it.</div>';
+    return;
+  }
+  list.innerHTML = itemPickerState.filtered.map((it, idx) => {
+    const sel = it.name === itemPickerState.currentName;
+    const price = (it.price !== undefined && it.price !== '' && it.price !== null) ? '₹' + it.price : '';
+    return `<div class="item-picker-row ${sel ? 'selected' : ''}" onclick="pickItemByIndex(${idx})">
+      <span class="item-picker-name">${sel ? '✓ ' : ''}${escapeHtmlAttr(it.name)}</span>
+      <span class="item-picker-price">${price}</span>
+    </div>`;
+  }).join('');
+}
+
+function pickItemByIndex(idx) {
+  if (!itemPickerState) return;
+  const it = itemPickerState.filtered[idx];
+  if (!it) return;
+  const { serviceId, rowIndex, serviceName } = itemPickerState;
+  closeItemPicker();
+  handleItemSelect(serviceId, rowIndex, it.name, serviceName);
+}
+
+function pickCustomItem() {
+  if (!itemPickerState) return;
+  const { serviceId, rowIndex, serviceName } = itemPickerState;
+  closeItemPicker();
+  handleItemSelect(serviceId, rowIndex, '__custom__', serviceName);
+}
+
+function pickClearItem() {
+  if (!itemPickerState) return;
+  const { serviceId, rowIndex, serviceName } = itemPickerState;
+  closeItemPicker();
+  handleItemSelect(serviceId, rowIndex, '', serviceName);
+}
+
+function closeItemPicker() {
+  const ov = document.getElementById('itemPickerOverlay');
+  if (ov && document.activeElement && ov.contains(document.activeElement)) document.activeElement.blur();
+  if (ov) ov.classList.remove('active');
+  itemPickerState = null;
 }
 
 // Update discount when quantity changes (discount = discountPerUnit × qty)
@@ -4952,15 +5167,6 @@ function updateOrderStatus(orderId, newStatus) {
   }
 }
 
-function generateTrackingCode(orderId) {
-  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  let code = '';
-  for (let i = 0; i < 8; i++) {
-    code += chars.charAt(Math.floor(Math.random() * chars.length));
-  }
-  return code;
-}
-
 function collectPayment(orderId) {
   const amount = parseFloat(document.getElementById('collectAmount').value) || 0;
   const mode = document.getElementById('collectMode').value;
@@ -5067,40 +5273,46 @@ function downloadOrderPDF(orderId) {
   }, 800);
 }
 
-function sendWhatsAppMessage(order, templateKey) {
+// Single source of truth for building WhatsApp text from a saved template
+function buildWhatsAppMessage(order, templateKey) {
   const templates = DB.get('whatsappTemplates') || {};
-  let template = templates[templateKey] || '';
+  const template = templates[templateKey] || '';
   const shop = DB.get('shopSettings') || {};
-  const balance = (order.totalAmount||0) - (order.paidAmount||0);
-  const serviceNames = (order.services||[]).map(s=>s.serviceName).join(', ');
-  
-  // Calculate previous balance
+  const balance = Math.max(0, (order.totalAmount||0) - (order.paidAmount||0));
   const previousBalance = getCustomerPreviousBalance(order);
-  
-  // Build previous balance line (only if > 0)
-  let previousBalanceLine = '';
-  if (previousBalance > 0) {
-    previousBalanceLine = `Previous Balance: ₹${previousBalance.toFixed(2)}\n`;
+  const grandTotalDue = balance + previousBalance;
+  const serviceNames = (order.services||[]).map(s => s.serviceName).join(', ');
+
+  const vars = {
+    customerName: order.customerName,
+    orderNo: order.orderNo,
+    services: serviceNames,
+    previousBalance: previousBalance > 0 ? `Previous Balance: ₹${previousBalance.toFixed(2)}\n` : '',
+    totalAmount: (order.totalAmount||0).toFixed(2),
+    advancePaid: (order.paidAmount||0).toFixed(2),
+    balanceDue: balance.toFixed(2),
+    grandTotalDue: grandTotalDue.toFixed(2),
+    dueDate: formatDate(order.dueDate),
+    shopName: shop.name || 'TurboWash Laundry',
+    shopPhone: (shop.phone || '+91-9011637090') + '\n🌐 https://www.turbowash.in/',
+    shopHours: shop.hours || '9AM - 9PM',
+    trackingLink: ''
+  };
+  // Live tracking link for received / ready messages
+  const wantsTracking = templateKey === 'orderReceived' || templateKey === 'orderReady';
+  const trackingUrl = wantsTracking ? getTrackingUrl(order) : '';
+  vars.trackingLink = trackingUrl;
+  // Function replacer: unknown {tags} stay untouched and "$" in names is safe
+  let msg = template.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+  // If the template has no {trackingLink}, add the link at the end automatically
+  if (trackingUrl && !template.includes('{trackingLink}')) {
+    msg += '\n\n📍 Track your order:\n' + trackingUrl;
   }
+  return msg;
+}
 
-  let msg = template
-    .replace(/{customerName}/g, order.customerName)
-    .replace(/{orderNo}/g, order.orderNo)
-    .replace(/{services}/g, serviceNames)
-    .replace(/{previousBalance}/g, previousBalanceLine)
-    .replace(/{totalAmount}/g, (order.totalAmount||0).toFixed(2))
-    .replace(/{advancePaid}/g, (order.paidAmount||0).toFixed(2))
-    .replace(/{balanceDue}/g, balance.toFixed(2))
-    .replace(/{dueDate}/g, formatDate(order.dueDate))
-    .replace(/{shopName}/g, shop.name||'TurboWash Laundry')
-    .replace(/{shopPhone}/g, (shop.phone||'+91-9011637090') + '\n🌐 https://www.turbowash.in/')
-    .replace(/{shopHours}/g, shop.hours||'9AM - 9PM');
-
-  // Add tracking URL for received orders (DISABLED - not working correctly)
-  // if (templateKey === 'orderReceived' && order.trackingCode) {
-  //   const trackingUrl = window.location.origin + window.location.pathname + '?track=' + order.trackingCode;
-  //   msg += '\n\n📍 Track your order:\n' + trackingUrl + '\n\n(Link valid for 60 days)';
-  // }
+function sendWhatsAppMessage(order, templateKey) {
+  const msg = buildWhatsAppMessage(order, templateKey);
 
   const phone = order.customerPhone.replace(/[^0-9]/g,'');
   const url = `https://wa.me/${phone.startsWith('91')?phone:'91'+phone}?text=${encodeURIComponent(msg)}`;
@@ -5576,26 +5788,9 @@ function shareInvoiceAsImage() {
 
 function openWhatsAppWithImage(order, canvas) {
   // Prepare message based on status
-  const templates = DB.get('whatsappTemplates') || {};
   const templateKey = order.status === 'ready' ? 'orderReady' : 'orderReceived';
-  const shop = DB.get('shopSettings') || {};
-  const balance = Math.max(0, (order.totalAmount||0) - (order.paidAmount||0));
-  const serviceNames = (order.services||[]).map(s=>s.serviceName).join(', ');
+  let msg = buildWhatsAppMessage(order, templateKey);
 
-  let msg = (templates[templateKey] || '')
-    .replace(/{customerName}/g, order.customerName)
-    .replace(/{orderNo}/g, order.orderNo)
-    .replace(/{services}/g, serviceNames)
-    .replace(/{totalAmount}/g, (order.totalAmount||0).toFixed(2))
-    .replace(/{advancePaid}/g, (order.paidAmount||0).toFixed(2))
-    .replace(/{balanceDue}/g, balance.toFixed(2))
-    .replace(/{dueDate}/g, formatDate(order.dueDate))
-    .replace(/{shopName}/g, shop.name||'TurboWash Laundry')
-    .replace(/{shopPhone}/g, shop.phone||'');
-
-  // Add tracking link
-  const trackingUrl = window.location.origin + '/track/' + order.orderNo;
-  msg += '\n\n📍 Track your order: ' + trackingUrl;
 
   // Try Web Share API first (works on Android, shares image + text together)
   canvas.toBlob(blob => {
@@ -5721,25 +5916,9 @@ function shareInvoiceImageOnly() {
 }
 
 function sendWhatsAppWithTracking(order) {
-  const templates = DB.get('whatsappTemplates') || {};
   const templateKey = order.status === 'ready' ? 'orderReady' : 'orderReceived';
-  const shop = DB.get('shopSettings') || {};
-  const balance = Math.max(0, (order.totalAmount||0) - (order.paidAmount||0));
-  const serviceNames = (order.services||[]).map(s=>s.serviceName).join(', ');
+  let msg = buildWhatsAppMessage(order, templateKey);
 
-  let msg = (templates[templateKey] || '')
-    .replace(/{customerName}/g, order.customerName)
-    .replace(/{orderNo}/g, order.orderNo)
-    .replace(/{services}/g, serviceNames)
-    .replace(/{totalAmount}/g, (order.totalAmount||0).toFixed(2))
-    .replace(/{advancePaid}/g, (order.paidAmount||0).toFixed(2))
-    .replace(/{balanceDue}/g, balance.toFixed(2))
-    .replace(/{dueDate}/g, formatDate(order.dueDate))
-    .replace(/{shopName}/g, shop.name||'TurboWash Laundry')
-    .replace(/{shopPhone}/g, shop.phone||'');
-
-  const trackingUrl = window.location.origin + '/track/' + order.orderNo;
-  msg += '\n\n📍 Track your order: ' + trackingUrl;
 
   const phone = order.customerPhone.replace(/[^0-9]/g,'');
   const waPhone = phone.startsWith('91') ? phone : '91' + phone;
@@ -5785,24 +5964,8 @@ function generateAndSendInvoiceWhatsApp(order) {
         link.click();
 
         // Prepare WhatsApp message
-        const templates = DB.get('whatsappTemplates') || {};
-        const shop = DB.get('shopSettings') || {};
-        const balance = Math.max(0, (order.totalAmount||0) - (order.paidAmount||0));
-        const serviceNames = (order.services||[]).map(s=>s.serviceName).join(', ');
+        let msg = buildWhatsAppMessage(order, 'orderReceived');
 
-        let msg = (templates.orderReceived || '')
-          .replace(/{customerName}/g, order.customerName)
-          .replace(/{orderNo}/g, order.orderNo)
-          .replace(/{services}/g, serviceNames)
-          .replace(/{totalAmount}/g, (order.totalAmount||0).toFixed(2))
-          .replace(/{advancePaid}/g, (order.paidAmount||0).toFixed(2))
-          .replace(/{balanceDue}/g, balance.toFixed(2))
-          .replace(/{dueDate}/g, formatDate(order.dueDate))
-          .replace(/{shopName}/g, shop.name||'TurboWash Laundry')
-          .replace(/{shopPhone}/g, shop.phone||'');
-
-        const trackingUrl = window.location.origin + '/track/' + order.orderNo;
-        msg += '\n\n📍 Track your order: ' + trackingUrl;
 
         // Open WhatsApp
         setTimeout(() => {
@@ -6595,7 +6758,7 @@ function showWhatsAppTemplates() {
     </div>
     <div style="background:rgba(255,107,0,0.08);border-radius:10px;padding:10px;font-size:11px;color:var(--text2);">
       <strong>Available variables:</strong><br>
-      {customerName}, {orderNo}, {services}, {totalAmount}, {advancePaid}, {balanceDue}, {dueDate}, {shopName}, {shopPhone}
+      {customerName}, {orderNo}, {services}, {totalAmount}, {advancePaid}, {balanceDue}, {previousBalance}, {grandTotalDue}, {dueDate}, {shopName}, {shopPhone}, {shopHours}, {trackingLink}<br><em>{grandTotalDue} = this order's balance + customer's previous unpaid balance</em>
     </div>`;
 
   showPopup('💬', 'WhatsApp Templates', 'Edit message templates', html, [
@@ -8755,119 +8918,6 @@ function showToast(msg, type) {
   toast.className = 'toast show' + (type?' '+type:'');
   clearTimeout(toastTimeout);
   toastTimeout = setTimeout(() => toast.classList.remove('show'), 3000);
-}
-
-// ============================================================
-// ORDER TRACKING PAGE
-// ============================================================
-function showTrackingPage(trackingCode) {
-  const orders = DB.get('orders') || [];
-  const order = orders.find(o => o.trackingCode === trackingCode);
-  
-  document.getElementById('mainApp').style.display = 'none';
-  document.getElementById('loginPage').style.display = 'none';
-  
-  const trackingPage = document.createElement('div');
-  trackingPage.id = 'trackingPage';
-  trackingPage.style.cssText = 'min-height:100vh;background:linear-gradient(135deg,#1A1A2E,#16213E);padding:20px;display:flex;align-items:center;justify-content:center;font-family:Arial,sans-serif;';
-  
-  if (!order) {
-    trackingPage.innerHTML = `
-      <div style="background:white;border-radius:20px;padding:40px;max-width:500px;text-align:center;">
-        <div style="font-size:64px;margin-bottom:16px;">❌</div>
-        <h2 style="font-weight:800;font-size:24px;color:#333;margin-bottom:12px;">Order Not Found</h2>
-        <p style="color:#666;font-size:14px;margin-bottom:24px;">This tracking code is invalid or has expired.</p>
-        <div style="font-size:12px;color:#999;">Tracking code: <strong>${trackingCode}</strong></div>
-      </div>`;
-  } else {
-    const isExpired = order.trackingExpiry && new Date() > new Date(order.trackingExpiry);
-    
-    if (isExpired) {
-      trackingPage.innerHTML = `
-        <div style="background:white;border-radius:20px;padding:40px;max-width:500px;text-align:center;">
-          <div style="font-size:64px;margin-bottom:16px;">⏰</div>
-          <h2 style="font-weight:800;font-size:24px;color:#333;margin-bottom:12px;">Tracking Link Expired</h2>
-          <p style="color:#666;font-size:14px;margin-bottom:24px;">
-            This tracking link expired after 60 days.<br>Please contact us for order status.
-          </p>
-          <div style="font-size:12px;color:#999;">Order: <strong>${order.orderNo}</strong></div>
-        </div>`;
-    } else {
-      const statusLabels = {
-        received:'Received',
-        inprogress:'In-Progress',
-        ready:'Ready',
-        paid_delivered:'Delivered & Paid',
-        unpaid_delivered:'Delivered (Payment Pending)',
-        cancelled:'Cancelled'
-      };
-      
-      const statusColors = {
-        received:'#2196F3',
-        inprogress:'#FF9800',
-        ready:'#4CAF50',
-        paid_delivered:'#4CAF50',
-        unpaid_delivered:'#FF9800',
-        cancelled:'#F44336'
-      };
-      
-      const currentColor = statusColors[order.status] || '#666';
-      const statusLabel = statusLabels[order.status] || order.status;
-      const isDelivered = ['paid_delivered','unpaid_delivered'].includes(order.status);
-      
-      trackingPage.innerHTML = `
-        <div style="background:white;border-radius:20px;padding:32px;max-width:600px;width:100%;">
-          <div style="text-align:center;margin-bottom:32px;">
-            <h2 style="font-weight:800;font-size:28px;color:#333;margin-bottom:8px;">Order ${order.orderNo}</h2>
-            <p style="color:#666;font-size:14px;">${order.customerName}</p>
-          </div>
-          
-          <div style="background:${currentColor};color:white;border-radius:16px;padding:24px;margin-bottom:24px;text-align:center;">
-            <div style="font-size:48px;margin-bottom:12px;">
-              ${isDelivered ? '🎉' : order.status === 'ready' ? '✅' : order.status === 'inprogress' ? '⏳' : '📦'}
-            </div>
-            <div style="font-weight:800;font-size:24px;margin-bottom:8px;">${statusLabel}</div>
-            ${!isDelivered ? `<div style="font-size:14px;opacity:0.9;">Expected Ready: ${formatDate(order.dueDate)}</div>` : ''}
-          </div>
-          
-          <div style="margin-bottom:24px;">
-            <div style="font-weight:700;font-size:13px;color:#666;margin-bottom:12px;text-transform:uppercase;">Order Timeline</div>
-            ${(order.statusHistory || []).map((h, i) => `
-              <div style="display:flex;gap:12px;margin-bottom:12px;align-items:start;">
-                <div style="width:32px;height:32px;border-radius:50%;background:${i === order.statusHistory.length - 1 ? currentColor : '#E0E0E0'};color:white;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:12px;">
-                  ${i === order.statusHistory.length - 1 ? '●' : '✓'}
-                </div>
-                <div style="flex:1;">
-                  <div style="font-weight:700;font-size:14px;color:#333;">${statusLabels[h.status] || h.status}</div>
-                  <div style="font-size:12px;color:#999;">${formatDateTime(h.changedAt)}</div>
-                </div>
-              </div>
-            `).join('')}
-          </div>
-          
-          <div style="background:rgba(255,107,0,0.08);border-radius:12px;padding:16px;">
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-              <span style="color:#666;font-size:13px;">Total Amount</span>
-              <span style="font-weight:700;font-size:15px;color:#333;">₹${order.totalAmount}</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;margin-bottom:8px;">
-              <span style="color:#666;font-size:13px;">Paid</span>
-              <span style="font-weight:700;font-size:15px;color:#4CAF50;">₹${order.paidAmount || 0}</span>
-            </div>
-            <div style="display:flex;justify-content:space-between;padding-top:8px;border-top:2px solid rgba(0,0,0,0.1);">
-              <span style="color:#333;font-weight:700;font-size:14px;">Balance Due</span>
-              <span style="font-weight:800;font-size:18px;color:#FF6B00;">₹${(order.totalAmount || 0) - (order.paidAmount || 0)}</span>
-            </div>
-          </div>
-          
-          <div style="text-align:center;margin-top:24px;padding-top:24px;border-top:1px solid #ddd;">
-            <p style="font-size:12px;color:#999;">Link expires: ${formatDate(order.trackingExpiry)}</p>
-          </div>
-        </div>`;
-    }
-  }
-  
-  document.body.appendChild(trackingPage);
 }
 
 // ============================================================
