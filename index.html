@@ -165,6 +165,27 @@ html, body { height:100%; overflow:hidden; font-family:'Poppins',sans-serif; bac
 .overdue-banner .text b { font-size:14px; font-weight:700; display:block; }
 .overdue-banner .text span { font-size:11px; opacity:0.85; }
 .overdue-banner .arrow { color:rgba(255,255,255,0.7); font-size:16px; }
+.overdue-banner.ready-only { background:linear-gradient(135deg,#43A047,#2E7D32); box-shadow:0 4px 15px rgba(46,125,50,0.3); animation:none; }
+
+/* ===== PENDING ITEMS (Home) ===== */
+.pi-summary { padding:12px 16px; font-size:12px; color:var(--text2); border-bottom:1px solid var(--border); background:var(--card2); }
+.pi-row { display:flex; align-items:center; gap:10px; padding:13px 16px; cursor:pointer; border-bottom:1px solid var(--border); }
+.pi-row:last-child { border-bottom:none; }
+.pi-row:active { background:rgba(255,107,0,0.06); }
+.pi-icon { font-size:20px; width:26px; text-align:center; }
+.pi-name { flex:1; font-weight:700; font-size:14px; color:var(--text); }
+.pi-count { font-family:'Nunito',sans-serif; font-weight:900; font-size:20px; color:var(--orange); }
+.pi-unit { font-size:11px; font-weight:600; color:var(--text3); margin-left:2px; }
+.pi-caret { color:var(--text3); font-size:11px; width:12px; text-align:center; }
+.pi-detail { display:none; padding:4px 16px 12px 52px; background:var(--card2); border-bottom:1px solid var(--border); }
+.pi-detail.open { display:block; }
+.pi-item { padding:8px 0; border-bottom:1px dashed var(--border); }
+.pi-item:last-child { border-bottom:none; }
+.pi-item-head { display:flex; justify-content:space-between; gap:8px; font-size:13px; font-weight:600; }
+.pi-item-qty { color:var(--orange); font-weight:800; white-space:nowrap; }
+.pi-chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:5px; }
+.pi-chip { font-size:10px; font-weight:700; padding:3px 8px; border-radius:10px; background:white; border:1px solid var(--border); color:var(--text2); cursor:pointer; }
+.pi-chip:active { border-color:var(--orange); color:var(--orange); }
 .stats-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 16px; }
 .stat-card {
   background:white; border-radius:var(--radius2); padding:14px; box-shadow:var(--shadow2);
@@ -253,6 +274,8 @@ html, body { height:100%; overflow:hidden; font-family:'Poppins',sans-serif; bac
 .order-due { font-size:12px; color:var(--text2); font-weight:600; }
 .order-due.overdue { color:var(--danger); font-weight:700; }
 .order-due.due-today { color:var(--warning); font-weight:700; }
+.order-due.ready-wait { color:#2E7D32; font-weight:700; text-align:right; }
+.order-due .ready-since { font-size:10px; font-weight:600; color:var(--text3); }
 
 /* ===== SEARCH BAR ===== */
 .search-bar { padding:12px 16px; }
@@ -390,6 +413,7 @@ html, body { height:100%; overflow:hidden; font-family:'Poppins',sans-serif; bac
 .due-section-title.overdue { color:var(--danger); background:rgba(244,67,54,0.08); }
 .due-section-title.today { color:var(--warning); background:rgba(255,179,0,0.08); }
 .due-section-title.upcoming { color:var(--success); background:rgba(0,200,83,0.08); }
+.due-section-title.readywait { color:#2E7D32; background:rgba(76,175,80,0.12); }
 .due-count { background:currentColor; color:white; border-radius:10px; padding:1px 7px; font-size:11px; }
 .due-count-span { background:currentColor; color:white; }
 
@@ -660,7 +684,7 @@ input[type="number"] {
           <span class="icon">🚨</span>
           <div class="text">
             <b id="overdueText">3 orders are overdue!</b>
-            <span>Tap to view overdue orders</span>
+            <span id="overdueSub">Tap to view overdue orders</span>
           </div>
           <span class="arrow">›</span>
         </div>
@@ -752,6 +776,16 @@ input[type="number"] {
             <div id="collectionAccordion" style="background:white;border-radius:12px;margin-top:12px;box-shadow:var(--shadow2);overflow:hidden;max-height:0;transition:max-height 0.3s ease;">
               <div id="collectionOrderList"></div>
             </div>
+          </div>
+        </div>
+
+        <!-- PENDING ITEMS SECTION (All Users) -->
+        <div id="pendingItemsSection">
+          <div class="section-header" style="margin-top:16px;">
+            <h3>⏳ Pending Items</h3>
+          </div>
+          <div style="padding:0 16px 16px;">
+            <div id="pendingItemsBody" style="background:white;border-radius:12px;box-shadow:var(--shadow2);overflow:hidden;"></div>
           </div>
         </div>
       </div>
@@ -2282,12 +2316,22 @@ function refreshDashboard() {
     document.getElementById('revenueSection').style.display = 'none';
   }
 
-  // Overdue banner
+  // Overdue banner (Ready-but-not-collected orders are shown separately, with days)
   const banner = document.getElementById('overdueBanner');
-  if (overdueOrders.length > 0) {
+  const readyWaitingOrders = orders.filter(o => isReadyWaiting(o));
+  const oldestWait = readyWaitingOrders.reduce((m, o) => Math.max(m, getReadyDays(o)), 0);
+  const waitTxt = readyWaitingOrders.length + ' ready order' + (readyWaitingOrders.length>1?'s':'') + ' waiting for pickup (longest ' + (oldestWait === 1 ? '1 day' : oldestWait + ' days') + ')';
+  if (overdueOrders.length > 0 || readyWaitingOrders.length > 0) {
     banner.classList.remove('hidden');
-    document.getElementById('overdueText').textContent = overdueOrders.length + ' order' + (overdueOrders.length>1?'s are':' is') + ' overdue!';
-    document.getElementById('notifBadge').textContent = overdueOrders.length;
+    banner.classList.toggle('ready-only', overdueOrders.length === 0);
+    banner.querySelector('.icon').textContent = overdueOrders.length > 0 ? '🚨' : '✅';
+    document.getElementById('overdueText').textContent = overdueOrders.length > 0
+      ? overdueOrders.length + ' order' + (overdueOrders.length>1?'s are':' is') + ' overdue!'
+      : readyWaitingOrders.length + ' ready order' + (readyWaitingOrders.length>1?'s':'') + ' not collected';
+    document.getElementById('overdueSub').textContent = overdueOrders.length > 0
+      ? (readyWaitingOrders.length > 0 ? '+ ' + waitTxt : 'Tap to view overdue orders')
+      : 'Longest waiting ' + (oldestWait === 1 ? '1 day' : oldestWait + ' days') + ' · tap to view';
+    document.getElementById('notifBadge').textContent = overdueOrders.length + readyWaitingOrders.length;
     document.getElementById('notifBadge').classList.remove('hidden');
   } else {
     banner.classList.add('hidden');
@@ -2302,6 +2346,7 @@ function refreshDashboard() {
 
   // Render Daily Collection
   renderDailyCollection(currentCollectionTab);
+  renderPendingItems();
 
   // Recent orders - REMOVED (will be replaced with Revenue feature)
   // const recent = [...orders].sort((a,b) => new Date(b.createdAt)-new Date(a.createdAt)).slice(0,10);
@@ -2663,6 +2708,84 @@ function switchCollectionTab(tab, el) {
   renderDailyCollection(tab);
 }
 
+// ============================================================
+// PENDING ITEMS (Home) - items still in Received / In-Progress orders (not ready yet)
+// ============================================================
+let _pendingGroups = [];
+let _pendingOpen = {};
+
+function fmtQty(n, unit) {
+  const v = Math.abs(n - Math.round(n)) < 0.0001 ? String(Math.round(n)) : n.toFixed(1);
+  return v;
+}
+
+function renderPendingItems() {
+  const el = document.getElementById('pendingItemsBody');
+  if (!el) return;
+  const orders = DB.get('orders') || [];
+  const services = DB.get('services') || [];
+  const pendingOrders = orders.filter(o => ['received', 'inprogress'].includes(o.status));
+
+  const groups = {};
+  pendingOrders.forEach(o => {
+    (o.services || []).forEach(svc => {
+      const sName = svc.serviceName || 'Other';
+      const g = groups[sName] = groups[sName] || { name: sName, qty: 0, items: {}, orderIds: {} };
+      (svc.items || []).forEach(it => {
+        if (!it.name && !(parseFloat(it.price) > 0)) return; // blank row
+        const q = parseFloat(it.qty) || 1;
+        const label = it.name || sName;
+        const row = g.items[label] = g.items[label] || { name: label, qty: 0, orders: {} };
+        row.qty += q;
+        row.orders[o.id] = { no: o.orderNo, qty: ((row.orders[o.id] || {}).qty || 0) + q };
+        g.qty += q;
+        g.orderIds[o.id] = true;
+      });
+    });
+  });
+
+  _pendingGroups = Object.values(groups).filter(g => g.qty > 0).sort((a, b) => b.qty - a.qty);
+
+  if (_pendingGroups.length === 0) {
+    el.innerHTML = '<div style="padding:22px 16px;text-align:center;color:var(--text2);font-size:13px;">🎉 No pending items — everything received is ready</div>';
+    return;
+  }
+
+  const totalOrders = new Set(_pendingGroups.flatMap(g => Object.keys(g.orderIds))).size;
+  const summary = `<div class="pi-summary">Not ready yet: <b>${_pendingGroups.length}</b> service${_pendingGroups.length > 1 ? 's' : ''} · <b>${totalOrders}</b> order${totalOrders > 1 ? 's' : ''} (Received + In-Progress)</div>`;
+
+  el.innerHTML = summary + _pendingGroups.map((g, i) => {
+    const def = services.find(s => s.name === g.name) || {};
+    const unit = def.pricingType === 'per_kg' ? ' kg' : '';
+    const open = !!_pendingOpen[g.name];
+    const items = Object.values(g.items).sort((a, b) => b.qty - a.qty);
+    return `<div class="pi-row" onclick="togglePendingItem(${i})">
+        <span class="pi-icon">${def.icon || '🧺'}</span>
+        <span class="pi-name">${escapeHtmlAttr(g.name)}</span>
+        <span><span class="pi-count">${fmtQty(g.qty)}</span><span class="pi-unit">${unit}</span></span>
+        <span class="pi-caret" id="pi_caret_${i}">${open ? '▲' : '▼'}</span>
+      </div>
+      <div class="pi-detail ${open ? 'open' : ''}" id="pi_detail_${i}">
+        ${items.map(it => `<div class="pi-item">
+          <div class="pi-item-head"><span>${escapeHtmlAttr(it.name)}</span><span class="pi-item-qty">${fmtQty(it.qty)}${unit}</span></div>
+          <div class="pi-chips">${Object.entries(it.orders).map(([oid, o]) =>
+            `<span class="pi-chip" onclick="event.stopPropagation();showOrderDetail('${oid}')">${escapeHtmlAttr(o.no)} · ${fmtQty(o.qty)}${unit}</span>`).join('')}</div>
+        </div>`).join('')}
+      </div>`;
+  }).join('');
+}
+
+function togglePendingItem(i) {
+  const g = _pendingGroups[i];
+  if (!g) return;
+  const d = document.getElementById('pi_detail_' + i);
+  const c = document.getElementById('pi_caret_' + i);
+  if (!d) return;
+  const open = d.classList.toggle('open');
+  _pendingOpen[g.name] = open;
+  if (c) c.textContent = open ? '▲' : '▼';
+}
+
 function renderDailyCollection(type = 'cash') {
   const orders = DB.get('orders') || [];
   const today = new Date().toDateString();
@@ -2904,9 +3027,40 @@ function dismissNewOrderNotification(orderId) {
 }
 
 function isOverdue(order) {
-  if (!order.dueDate || ['paid_delivered','unpaid_delivered','cancelled'].includes(order.status)) return false;
+  // A READY order is not "overdue" any more - the work is done, it is waiting for the customer.
+  // Those show "N days" instead (see isReadyWaiting / readyDaysText).
+  if (!order.dueDate || ['ready','paid_delivered','unpaid_delivered','cancelled'].includes(order.status)) return false;
   const due = new Date(order.dueDate); due.setHours(23,59,59,0);
   return new Date() > due;
+}
+
+// Ready, not collected yet, and past its due date (this is the case that used to say "OVERDUE")
+function isReadyWaiting(order) {
+  if (order.status !== 'ready' || !order.dueDate) return false;
+  const due = new Date(order.dueDate); due.setHours(23,59,59,0);
+  return new Date() > due;
+}
+
+// When did the order (last) become Ready?
+function getReadySince(order) {
+  const hist = (order.statusHistory || []).filter(h => h.status === 'ready' && h.changedAt);
+  const raw = hist.length ? hist[hist.length - 1].changedAt : (order.updatedAt || order.createdAt);
+  const d = raw ? new Date(raw) : null;
+  return d && !isNaN(d) ? d : null;
+}
+
+// Whole calendar days since it became Ready (0 = today)
+function getReadyDays(order) {
+  const since = getReadySince(order);
+  if (!since) return 0;
+  const a = new Date(since); a.setHours(0,0,0,0);
+  const b = new Date(); b.setHours(0,0,0,0);
+  return Math.max(0, Math.round((b - a) / 86400000));
+}
+
+function readyDaysText(order) {
+  const n = getReadyDays(order);
+  return n === 0 ? 'Today' : n === 1 ? '1 day' : n + ' days';
 }
 
 function isDueToday(order) {
@@ -2947,6 +3101,7 @@ function getStatusClass(status) {
 
 function renderOrderCard(order) {
   const overdue = isOverdue(order);
+  const readyWait = isReadyWaiting(order);
   
   // Check if status changed but WhatsApp not sent
   const needsNotification = checkIfNeedsNotification(order);
@@ -2980,8 +3135,8 @@ function renderOrderCard(order) {
           <div class="order-amount">₹${(order.totalAmount||0).toFixed(0)}</div>
           ${balance > 0 ? `<div class="order-balance">Balance: ₹${balance.toFixed(0)}</div>` : '<div style="font-size:11px;color:var(--success);font-weight:600;">✅ Paid</div>'}
         </div>
-        <div class="order-due ${overdue?'overdue':dueToday?'due-today':''}">
-          📅 ${overdue?'🚨 OVERDUE':dueToday?'⚠️ Due Today':'Due: '+formatDate(order.dueDate)}
+        <div class="order-due ${overdue?'overdue':readyWait?'ready-wait':dueToday?'due-today':''}">
+          ${readyWait ? `🕒 ${readyDaysText(order)}<div class="ready-since">${getReadyDays(order)===0?'ready today':'since ready'}</div>` : `📅 ${overdue?'🚨 OVERDUE':dueToday?'⚠️ Due Today':'Due: '+formatDate(order.dueDate)}`}
         </div>
       </div>
     </div>
@@ -3303,8 +3458,10 @@ function renderDueDatePage() {
   const active = orders.filter(o => !['paid_delivered','unpaid_delivered','cancelled'].includes(o.status));
 
   const overdue = active.filter(o => isOverdue(o)).sort((a,b) => new Date(a.dueDate)-new Date(b.dueDate));
+  // Ready but not collected: longest waiting first
+  const readyWaiting = active.filter(o => isReadyWaiting(o)).sort((a,b) => getReadyDays(b) - getReadyDays(a));
   const dueToday = active.filter(o => isDueToday(o)).sort((a,b) => new Date(a.dueDate)-new Date(b.dueDate));
-  const upcoming = active.filter(o => !isOverdue(o) && !isDueToday(o) && o.dueDate).sort((a,b) => new Date(a.dueDate)-new Date(b.dueDate));
+  const upcoming = active.filter(o => !isOverdue(o) && !isReadyWaiting(o) && !isDueToday(o) && o.dueDate).sort((a,b) => new Date(a.dueDate)-new Date(b.dueDate));
 
   let html = '';
 
@@ -3312,6 +3469,13 @@ function renderDueDatePage() {
     html += `<div class="due-section">
       <div class="due-section-title overdue">🚨 Overdue <span style="background:#F44336;color:white;border-radius:10px;padding:1px 8px;font-size:11px;margin-left:4px;">${overdue.length}</span></div>
       <div style="padding:0 16px;display:flex;flex-direction:column;gap:8px;">${overdue.map(o=>renderOrderCard(o)).join('')}</div>
+    </div>`;
+  }
+
+  if (readyWaiting.length > 0) {
+    html += `<div class="due-section">
+      <div class="due-section-title readywait">✅ Ready – Waiting for Pickup <span style="background:#2E7D32;color:white;border-radius:10px;padding:1px 8px;font-size:11px;margin-left:4px;">${readyWaiting.length}</span></div>
+      <div style="padding:0 16px;display:flex;flex-direction:column;gap:8px;">${readyWaiting.map(o=>renderOrderCard(o)).join('')}</div>
     </div>`;
   }
 
@@ -3407,8 +3571,14 @@ function renderDateColumn(dateStr, orders) {
   let tag = '';
   let tagStyle = '';
   if (isPast && hasOrders) {
-    tag = '🚨 OVERDUE';
-    tagStyle = 'background:#F44336;color:white;padding:4px 8px;border-radius:4px;font-size:10px;font-weight:700;';
+    if (orders.some(o => isOverdue(o))) {
+      tag = '🚨 OVERDUE';
+      tagStyle = 'background:#F44336;color:white;padding:4px 8px;border-radius:4px;font-size:10px;font-weight:700;';
+    } else {
+      // only Ready orders left on this date -> not overdue, they are waiting for pickup
+      tag = '✅ READY';
+      tagStyle = 'background:#43A047;color:white;padding:4px 8px;border-radius:4px;font-size:10px;font-weight:700;';
+    }
   } else if (isToday && hasOrders) {
     tag = '⚠️ DUE TODAY';
     tagStyle = 'background:#FFB300;color:white;padding:4px 8px;border-radius:4px;font-size:10px;font-weight:700;';
@@ -3477,6 +3647,7 @@ function renderCompactOrderCard(order) {
       
       <!-- Amount -->
       <div style="font-size:11px;font-weight:700;color:var(--orange);">₹${(order.totalAmount || 0).toFixed(0)}</div>
+      ${isReadyWaiting(order) ? `<div style="margin-top:3px;font-size:10px;font-weight:700;color:#2E7D32;">🕒 ${readyDaysText(order)}</div>` : ''}
     </div>
   `;
 }
@@ -4720,6 +4891,7 @@ function showOrderDetail(orderId) {
 
   const balance = (order.totalAmount||0) - (order.paidAmount||0);
   const overdue = isOverdue(order);
+  const readyWait = isReadyWaiting(order);
 
   const statusOptions = ['received','inprogress','ready','paid_delivered','unpaid_delivered','cancelled'];
   const isAdmin = currentUser.role === 'superadmin' || currentUser.role === 'admin';
@@ -4770,6 +4942,7 @@ function showOrderDetail(orderId) {
     </div>
 
     ${overdue && !['paid_delivered','unpaid_delivered','cancelled'].includes(order.status) ? '<div style="background:rgba(244,67,54,0.1);border:1px solid rgba(244,67,54,0.3);border-radius:10px;padding:10px 12px;margin-bottom:12px;color:var(--danger);font-weight:700;font-size:13px;">🚨 This order is OVERDUE!</div>' : ''}
+    ${readyWait ? `<div style="background:rgba(76,175,80,0.1);border:1px solid rgba(76,175,80,0.35);border-radius:10px;padding:10px 12px;margin-bottom:12px;color:#2E7D32;font-weight:700;font-size:13px;">✅ Ready for pickup · waiting <b>${readyDaysText(order)}</b>${getReadySince(order) ? `<div style="font-weight:500;font-size:11px;margin-top:2px;">Ready since ${formatDate(getReadySince(order))}</div>` : ''}</div>` : ''}
 
     <div style="background:var(--card2);border-radius:12px;padding:14px;margin-bottom:12px;">
       <div style="font-weight:700;margin-bottom:8px;color:var(--text2);font-size:12px;text-transform:uppercase;">Customer</div>
@@ -8817,9 +8990,10 @@ function updateLastBackup() {
 function showNotifications() {
   const orders = DB.get('orders') || [];
   const overdue = orders.filter(o => isOverdue(o));
+  const readyWaiting = orders.filter(o => isReadyWaiting(o)).sort((a,b) => getReadyDays(b) - getReadyDays(a));
   const dueToday = orders.filter(o => isDueToday(o));
 
-  if (overdue.length === 0 && dueToday.length === 0) {
+  if (overdue.length === 0 && dueToday.length === 0 && readyWaiting.length === 0) {
     showToast('No notifications! All clear ✅', 'success');
     return;
   }
@@ -8832,6 +9006,16 @@ function showNotifications() {
       <div style="font-size:11px;color:var(--danger);">Due: ${formatDate(o.dueDate)}</div>
     </div>`).join('');
   }
+  if (readyWaiting.length > 0) {
+    html += `<div style="font-weight:700;font-size:12px;color:#2E7D32;margin:${html ? '10px' : '0'} 0 6px;">✅ READY – WAITING FOR PICKUP (${readyWaiting.length})</div>`;
+    html += readyWaiting.map(o => `<div onclick="closePopup();showOrderDetail('${o.id}')" style="padding:8px;background:rgba(76,175,80,0.1);border-radius:8px;margin-bottom:6px;cursor:pointer;display:flex;justify-content:space-between;align-items:center;gap:8px;">
+      <div>
+        <div style="font-weight:700;font-size:13px;">${o.orderNo} - ${o.customerName}</div>
+        <div style="font-size:11px;color:var(--text2);">Due: ${formatDate(o.dueDate)}</div>
+      </div>
+      <div style="font-size:12px;font-weight:800;color:#2E7D32;white-space:nowrap;">🕒 ${readyDaysText(o)}</div>
+    </div>`).join('');
+  }
   if (dueToday.length > 0) {
     html += `<div style="font-weight:700;font-size:12px;color:var(--warning);margin:10px 0 6px;">⚠️ DUE TODAY (${dueToday.length})</div>`;
     html += dueToday.map(o => `<div onclick="closePopup();showOrderDetail('${o.id}')" style="padding:8px;background:rgba(255,179,0,0.08);border-radius:8px;margin-bottom:6px;cursor:pointer;">
@@ -8840,7 +9024,7 @@ function showNotifications() {
     </div>`).join('');
   }
 
-  showPopup('🔔', 'Notifications', overdue.length + ' overdue, ' + dueToday.length + ' due today', html, [
+  showPopup('🔔', 'Notifications', overdue.length + ' overdue, ' + readyWaiting.length + ' ready & waiting, ' + dueToday.length + ' due today', html, [
     { label:'View Due Dates', cls:'btn-primary', action:'switchPage("pageDueDate");closePopup()' },
     { label:'Close', cls:'btn-secondary', action:'closePopup()' }
   ]);
